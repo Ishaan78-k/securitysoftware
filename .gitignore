@@ -1,0 +1,16 @@
+node_modules/
+__pycache__/
+*.pyc
+.venv/
+venv/
+.env
+.env.*
+!.env.example
+secret.txt
+*.db
+*.sqlite
+*.sqlite3
+screenshots/
+lab/
+build/
+.git/

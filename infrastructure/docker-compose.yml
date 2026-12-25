@@ -1,0 +1,24 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: secureexam
+      POSTGRES_USER: secureexam
+      POSTGRES_PASSWORD: secureexam_local_only
+    ports:
+      - "5432:5432"
+    volumes:
+      - secureexam_pgdata:/var/lib/postgresql/data
+  backend:
+    build:
+      context: ..
+      dockerfile: infrastructure/Dockerfile.backend
+    environment:
+      DATABASE_URL: postgresql+psycopg://secureexam:secureexam_local_only@postgres:5432/secureexam
+      CORS_ORIGINS: http://localhost:3000
+    ports:
+      - "8000:8000"
+    depends_on:
+      - postgres
+volumes:
+  secureexam_pgdata:
