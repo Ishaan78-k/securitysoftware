@@ -69,7 +69,7 @@ class AgentForm : Form
         {
             try { await Tick(); }
             catch (Exception e) { status.Text = "Connection problem: " + e.Message; }
-            await Task.Delay(2000);
+            await Task.Delay(1000);
         }
     }
 
@@ -120,7 +120,7 @@ class AgentForm : Form
             var id = shot.GetString();
             (await api.PostAsync($"agent/screenshots/{id}/accepted", null)).EnsureSuccessStatusCode();
             WindowState = FormWindowState.Normal;
-            if (!live)
+            if (!live && !state.GetProperty("instant").GetBoolean())
             {
                 status.Text = "Your teacher requested a screenshot. Capturing your screen now.";
                 await Task.Delay(1000);

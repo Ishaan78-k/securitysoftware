@@ -162,6 +162,10 @@ def event(sid: str, e: EventIn, st: Student = Depends(me), db: Session = Depends
         examination_session_id=sid, event_type=e.event_type, evidence={"detail": e.detail}, occurred_at=now(),
         severity="info" if e.event_type in ("FOCUS_RETURNED", "USB_REMOVED") else "warning",
         source="browser" if e.event_type.startswith("FOCUS") else "agent"))
+    if e.event_type in ("FOCUS_LOST", "APP_SWITCH", "USB_CONNECTED"):
+        last = db.scalar(select(Shot).where(Shot.session_id == sid, Shot.reason.like("Auto:%")).order_by(Shot.at.desc()).limit(1))
+        if not last or now() - utc(last.at) >= timedelta(seconds=3):
+            db.add(Shot(session_id=sid, teacher_id="system", reason=f"Auto: {e.event_type}"))
     db.commit()
     return {"ok": True}
 
@@ -183,7 +187,8 @@ def agent_state(device: str, st: Student = Depends(me), db: Session = Depends(ge
             db.add(Shot(session_id=s.id, teacher_id=series.teacher_id, reason=series.reason))
             db.commit()
     shots = db.scalars(select(Shot.id).where(Shot.session_id == s.id, Shot.status.in_(["pending", "accepted"]))).all() if s else []
-    return {"session_id": s.id if s else None, "shots": shots, "live": bool(series), "mode": mode_of(db, s.examination_id) if s else None}
+    instant = bool(shots) and db.get(Shot, shots[0]).reason.startswith("Auto:")
+    return {"instant": instant, "session_id": s.id if s else None, "shots": shots, "live": bool(series), "mode": mode_of(db, s.examination_id) if s else None}
 
 
 class Reason(BaseModel):
@@ -221,6 +226,20 @@ def stop_capture(sid: str, db: Session = Depends(get_db)):
     return {"ok": True}
 
 
+@router.delete("/sessions/{sid}/screenshots", dependencies=[Depends(staff)])
+def delete_shots(sid: str, db: Session = Depends(get_db)):
+    s = db.get(ExaminationSession, sid)
+    if not s or db.get(Examination, s.examination_id).status not in ("completed", "cancelled"):
+        raise HTTPException(409, "Complete the examination before deleting screenshots")
+    shots = db.scalars(select(Shot).where(Shot.session_id == sid)).all()
+    for shot in shots:
+        for ext in ("jpg", "png"):
+            (SHOTS / f"{shot.id}.{ext}").unlink(missing_ok=True)
+        db.delete(shot)
+    db.commit()
+    return {"deleted": len(shots)}
+
+
 def own_shot(db: Session, shot_id: str, st: Student) -> Shot:
     shot = db.get(Shot, shot_id)
     if not shot or shot.status == "completed":
@@ -244,8 +263,14 @@ async def upload(shot_id: str, request: Request, st: Student = Depends(me), db: 
         shot.status = "failed"
     else:
         SHOTS.mkdir(exist_ok=True)
-        (SHOTS / f"{shot.id}.png").write_bytes(data)
-        shot.status = "completed"
+        try:
+            from PIL import Image
+            image = Image.open(io.BytesIO(data)).convert("RGB")
+            image.thumbnail((1280, 1280))
+            image.save(SHOTS / f"{shot.id}.jpg", "JPEG", quality=60, optimize=True)
+            shot.status = "completed"
+        except Exception:
+            shot.status = "failed"
     db.commit()
     return {"status": shot.status}
 
@@ -257,7 +282,8 @@ def view(shot_id: str, user: User = Depends(staff), db: Session = Depends(get_db
         raise HTTPException(404, "Not available")
     db.add(ShotView(shot_id=shot.id, user_id=user.id))
     db.commit()
-    return FileResponse(SHOTS / f"{shot.id}.png", media_type="image/png")
+    path = SHOTS / f"{shot.id}.jpg"
+    return FileResponse(path if path.exists() else SHOTS / f"{shot.id}.png")
 
 
 class ReviewIn(BaseModel):
@@ -288,12 +314,12 @@ def live(db: Session = Depends(get_db)):
         ans = {a.question_id: a.choice for a in db.scalars(select(Answer).where(Answer.session_id == s.id))}
         events = db.scalars(select(ActivityEvent).where(ActivityEvent.examination_session_id == s.id).order_by(ActivityEvent.occurred_at.desc()))
         out.append({
-            "id": s.id, "name": st.full_name, "roll": st.roll_number, "class_name": st.class_name, "exam": ex.name, "status": s.status,
+            "exam_status": ex.status, "id": s.id, "name": st.full_name, "roll": st.roll_number, "class_name": st.class_name, "exam": ex.name, "status": s.status,
             "agent": bool(agent and agent.last_heartbeat_at and now() - utc(agent.last_heartbeat_at) < timedelta(seconds=15)),
             "score": f"{sum(q.marks for q in qs if ans.get(q.id) == q.correct)}/{sum(q.marks for q in qs)}" if s.status == "submitted" else "",
             "events": [{"id": e.id, "type": e.event_type, "detail": e.evidence.get("detail", ""), "at": utc(e.occurred_at).isoformat(), "review": e.review_status} for e in events],
             "live": db.get(Series, s.id) is not None,
-            "shots": [{"id": x.id, "status": x.status, "reason": x.reason} for x in db.scalars(select(Shot).where(Shot.session_id == s.id).order_by(Shot.at.desc()))],
+            "shots": [{"id": x.id, "status": x.status, "reason": x.reason, "at": utc(x.at).isoformat()} for x in db.scalars(select(Shot).where(Shot.session_id == s.id).order_by(Shot.at.desc()))],
         })
     return out
 

@@ -70,14 +70,46 @@ export function ExamRunner({ sid, onDone }: { sid: string; onDone: () => void })
   </div>;
 }
 
-type Row = { id: string; name: string; roll: string; class_name: string; exam: string; status: string; agent: boolean; score: string; live: boolean;
-  events: { id: string; type: string; detail: string; at: string; review: string }[]; shots: { id: string; status: string; reason: string }[] };
+function Timelapse({ shots, onClose }: { shots: { id: string; reason: string; at: string }[]; onClose: () => void }) {
+  const [i, setI] = useState(0);
+  const [playing, setPlaying] = useState(true);
+  const [src, setSrc] = useState('');
+  const shot = shots[i];
+  useEffect(() => {
+    let url = '';
+    let gone = false;
+    fetch(`/api/screenshots/${shot.id}`, { headers: { Authorization: `Bearer ${sessionStorage.getItem('token')}` } })
+      .then((r) => (r.ok ? r.blob() : Promise.reject()))
+      .then((b) => { if (!gone) { url = URL.createObjectURL(b); setSrc(url); } })
+      .catch(() => undefined);
+    return () => { gone = true; if (url) setTimeout(() => URL.revokeObjectURL(url), 2000); };
+  }, [shot.id]);
+  useEffect(() => {
+    if (!playing) return;
+    if (i >= shots.length - 1) { setPlaying(false); return; }
+    const t = setTimeout(() => setI(i + 1), 1000);
+    return () => clearTimeout(t);
+  }, [i, playing]);
+  return <div className="modal-backdrop"><div className="modal-card" style={{ width: '94vw', maxWidth: 1100 }}>
+    <img src={src} alt="Student screen" style={{ width: '100%', maxHeight: '65vh', objectFit: 'contain' }} />
+    <p>{i + 1}/{shots.length} · {new Date(shot.at).toLocaleTimeString()} · {shot.reason}</p>
+    <input type="range" min="0" max={shots.length - 1} value={i} onChange={(e) => { setPlaying(false); setI(Number(e.target.value)); }} />
+    <div className="btn-group">
+      <button className="text-button" onClick={() => { if (!playing && i >= shots.length - 1) setI(0); setPlaying(!playing); }}>{playing ? 'Pause' : 'Play'}</button>
+      <button className="text-button" onClick={onClose}>Close</button>
+    </div>
+  </div></div>;
+}
+
+type Row = { id: string; name: string; roll: string; class_name: string; exam: string; status: string; agent: boolean; score: string; live: boolean; exam_status: string;
+  events: { id: string; type: string; detail: string; at: string; review: string }[]; shots: { id: string; status: string; reason: string; at: string }[] };
 
 export function LiveMonitor() {
   const [rows, setRows] = useState<Row[]>([]);
   const [find, setFind] = useState('');
   const [open, setOpen] = useState('');
   const [image, setImage] = useState('');
+  const [play, setPlay] = useState<Row['shots']>([]);
   const load = () => request<Row[]>('/api/live').then(setRows).catch(() => undefined);
   useEffect(() => { load(); const t = setInterval(load, 3000); return () => clearInterval(t); }, []);
   const act = (path: string, body: unknown) => request(path, 'POST', body).then(load).catch(fail);
@@ -103,12 +135,17 @@ export function LiveMonitor() {
         <button className="text-button" disabled={r.status !== 'active' || r.live} onClick={() => { const reason = prompt('Reason for repeated screenshots'); if (reason) act(`/api/sessions/${r.id}/capture/start`, { reason }); }}>Start capture</button>
         <button className="text-button danger" disabled={!r.live} onClick={() => act(`/api/sessions/${r.id}/capture/stop`, {})}>Stop capture</button>
       </div>
+      <div className="btn-group">
+        <button className="text-button" disabled={!r.shots.some((s) => s.status === 'completed')} onClick={() => setPlay(r.shots.filter((s) => s.status === 'completed').reverse())}>Play timelapse ({r.shots.filter((s) => s.status === 'completed').length})</button>
+        <button className="text-button danger" disabled={!['completed', 'cancelled'].includes(r.exam_status) || !r.shots.length} onClick={() => confirm('Permanently delete all screenshots of this student for this exam?') && request(`/api/sessions/${r.id}/screenshots`, 'DELETE').then(load).catch(fail)}>Delete screenshots</button>
+      </div>
       {open === r.id && <div>
         {r.events.map((e) => <p key={e.id}>{new Date(e.at).toLocaleTimeString()} · {e.type} {e.detail} · {e.review}{' '}
           {['reviewed', 'dismissed', 'escalated'].map((status) => <button className="text-button" key={status} onClick={() => { const note = prompt('Note (optional)'); if (note !== null) act(`/api/events/${e.id}/review`, { status, note }); }}>{status}</button>)}</p>)}
         {r.shots.map((s) => <p key={s.id}>Screenshot: {s.reason} · {s.status} {s.status === 'completed' && <button className="text-button" onClick={() => show(s.id)}>View</button>}</p>)}
       </div>}
     </section>)}
+    {play.length > 0 && <Timelapse shots={play} onClose={() => setPlay([])} />}
     {image && <div className="modal-backdrop" onClick={() => setImage('')}><img src={image} alt="Student screen" style={{ maxWidth: '90vw', maxHeight: '90vh' }} /></div>}
   </>;
 }

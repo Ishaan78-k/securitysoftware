@@ -96,14 +96,15 @@ def capture(shot):
     except Exception as e:
         label.config(text=f"Screenshot failed\n{str(e)[:60]}")
     finally:
-        root.deiconify()
+        if root.state() == "iconic":
+            root.deiconify()
 
 def hide_then_capture(shot):
     root.iconify()
     root.after(500, capture, shot)
 
 def tick():
-    delay = 2000
+    delay = 1000
     try:
         state = api.get("/agent/state", params={"device": platform.node()}).raise_for_status().json()
         sid = state["session_id"]
@@ -125,10 +126,11 @@ def tick():
             seen["other"] = other
             if state["live"]:
                 label.config(text="SCREEN CAPTURE ON\nabout every 10 seconds\nuntil your teacher stops it")
-                root.state("normal")
+                if root.state() == "iconic":
+                    root.state("normal")
             for shot in state["shots"][:1]:
                 api.post(f"/agent/screenshots/{shot}/accepted").raise_for_status()
-                if state["live"]:
+                if state["live"] or state["instant"]:
                     capture(shot)
                 else:
                     label.config(text="Your teacher requested a screenshot.\nCapturing your screen now.")
